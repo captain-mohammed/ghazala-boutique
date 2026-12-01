@@ -230,7 +230,7 @@
       return Array.isArray(raw)
         ? raw
             .filter((c) => c && c.sku && c.qty > 0)
-            .map((c) => ({ ...c, vsKey: `${c.sku}|${c.color || ''}|${c.size || ''}` }))
+            .map((c) => ({ ...c, vsKey: `${c.sku}|${c.color || ''}|${c.size || ''}|${c.price}` }))
         : [];
     } catch { return []; }
   }
@@ -250,6 +250,32 @@
   const lastCount = $derived(lastCart ? lastCart.items.reduce((a, c) => a + c.qty, 0) : 0);
   const lastSum = $derived(lastCart ? lastCart.items.reduce((a, c) => a + c.price * c.qty, 0) : 0);
 
+  /* بطاقة واحدة لكل موديل في الإتمام — كل ألوانه ومقاساته صفوفاً داخلها.
+     التجميع على modelId (هوية مصكوكة) لا على الاسم، وإلا اندمج موديلان
+     مختلفان يحملان نفس الاسم المشتق (خطأ v0.21.3). */
+  const cartGroups = $derived.by(() => {
+    const map = new Map();
+    for (const c of cart) {
+      const key = modelGroupKey(c);
+      let g = map.get(key);
+      if (!g) {
+        g = {
+          key,
+          chain: c.chain || c.type || c.name,
+          photo: products.find((x) => x.sku === c.sku)?.photo || null,
+          lines: [],
+          pieces: 0,
+          total: 0
+        };
+        map.set(key, g);
+      }
+      g.lines.push(c);
+      g.pieces += c.qty;
+      g.total += c.price * c.qty;
+    }
+    return [...map.values()];
+  });
+
   $effect(() => {
     try { localStorage.setItem(CART_KEY, JSON.stringify(cart)); } catch {}
   });
@@ -264,9 +290,13 @@
       const p = products.find((x) => x.sku === c.sku);
       const max = p?.qty || 0;
       if (!p || max === 0) { changed = true; gone.push(c.name); continue; }
-      if (c.qty > max || c.max !== max || c.vsKey !== `${c.sku}|${c.color || ''}|${c.size || ''}`) {
+      /* المفتاح يحمل السعر: نفس المقاس من دفعتين مختلفتين سطران لا سطر.
+         كان هنا مفتاح بلا سعر بينما pushLine يبنيه بالسعر — فلا يتطابقان
+         أبداً، فيُضاف السطر مرتين (سطر مكرر حقيقي في السلة). */
+      const key = `${c.sku}|${c.color || ''}|${c.size || ''}|${c.price}`;
+      if (c.qty > max || c.max !== max || c.vsKey !== key) {
         changed = true;
-        next.push({ ...c, qty: Math.min(c.qty, max), max, vsKey: `${c.sku}|${c.color || ''}|${c.size || ''}` });
+        next.push({ ...c, qty: Math.min(c.qty, max), max, vsKey: key });
       }
       else next.push(c);
     }
@@ -334,12 +364,12 @@
     const variants = variantsOf(p);
     if (variants.length > 1) {
       const v = variants[0];
-      addLine({ sku: v.sku, name: p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', color: v.color === NOCOLOR ? '' : v.color, size: v.size === '—' ? '' : v.size });
+      addLine({ sku: v.sku, name: p.name, modelId: p.modelId || null, chain: p.modelChain || p.type || p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', color: v.color === NOCOLOR ? '' : v.color, size: v.size === '—' ? '' : v.size });
       fly();
       toast(`${p.modelChain || p.type || p.name} — ${v.color === NOCOLOR ? '' : v.color + ' '}${v.size !== '—' ? 'مقاس ' + v.size : ''} × 1`);
       return;
     }
-    addLine({ sku: p.sku, name: p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', color: p.color || '', size: String(p.size || '').trim() });
+    addLine({ sku: p.sku, name: p.name, modelId: p.modelId || null, chain: p.modelChain || p.type || p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', color: p.color || '', size: String(p.size || '').trim() });
     fly();
   }
 
@@ -348,6 +378,13 @@
     if (p.qty <= 0) { toastErr('هذا الموديل نفد من المخزون'); return; }
     if (variantsOf(p).length > 1) { openVariants(p); return; }
     addToCart(p);
+  }
+
+  /* من بطاقة الإتمام: افتحي القاطع لهذا الموديل تحديداً وأضيفي مقاساً/لوناً آخر */
+  function openVariantsForGroup(g) {
+    const p = products.find((x) => x.sku === g.lines[0]?.sku);
+    if (!p) { toastErr('هذا الموديل لم يعد في المخزون'); return; }
+    openVariants(p);
   }
 
   /* ---- Variant picker: colors × sizes chosen at checkout, only what's available ---- */
@@ -392,12 +429,30 @@
   }
 
   function openVariants(p) {
-    vpick = { name: p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', variants: variantsOf(p) };
+    vpick = { name: p.name, modelId: p.modelId || null, chain: p.modelChain || p.type || p.name, price: p.price, cost: p.cost, category: p.category, type: p.type || '', typeSub: p.typeSub || '', typeSub2: p.typeSub2 || '', typeSub3: p.typeSub3 || '', variants: variantsOf(p) };
     pk = {};
     vOpen = true;
     buzz(10);
   }
   const vsKey = (v) => `${v.sku}|${v.color}|${v.size}`;
+
+  /* القاطع: كل لون قسماً، ومقاساته شرائح. الشريحة فارغة = مقاس، ومختارة = − عدد + */
+  const vpickGroups = $derived.by(() => {
+    if (!vpick) return [];
+    const map = new Map();
+    for (const v of vpick.variants) {
+      let g = map.get(v.color);
+      if (!g) {
+        g = { color: v.color, hex: v.color === NOCOLOR ? '#d8cfc9' : hexForColor(v.color, opts.colors), items: [], free: 0 };
+        map.set(v.color, g);
+      }
+      g.items.push(v);
+      g.free += freeOf(v);
+    }
+    return [...map.values()];
+  });
+  const vpickPieces = $derived(Object.values(pk).reduce((a, b) => a + (b || 0), 0));
+  const vpickAmount = $derived(vpick ? vpickPieces * (Number(vpick.price) || 0) : 0);
   /* available = shelf stock minus what's already in the cart for that variant */
   function freeOf(v) {
     const [sku, color, size] = [v.sku, v.color === NOCOLOR ? '' : v.color, v.size === '—' ? '' : v.size];
@@ -420,7 +475,7 @@
     const chosen = vpick.variants.filter((v) => pk[vsKey(v)] > 0);
     if (!chosen.length) { toastErr('اختاري لوناً أو مقاساً أولاً'); return; }
     for (const v of chosen) {
-      addLine({ sku: v.sku, name: vpick.name, price: vpick.price, cost: vpick.cost, category: vpick.category, type: vpick.type, typeSub: vpick.typeSub, typeSub2: vpick.typeSub2, typeSub3: vpick.typeSub3, color: v.color === NOCOLOR ? '' : v.color, size: v.size === '—' ? '' : v.size }, pk[vsKey(v)]);
+      addLine({ sku: v.sku, name: vpick.name, modelId: vpick.modelId || null, chain: vpick.chain || vpick.name, price: vpick.price, cost: vpick.cost, category: vpick.category, type: vpick.type, typeSub: vpick.typeSub, typeSub2: vpick.typeSub2, typeSub3: vpick.typeSub3, color: v.color === NOCOLOR ? '' : v.color, size: v.size === '—' ? '' : v.size }, pk[vsKey(v)]);
     }
     vOpen = false;
     vpick = null;
@@ -984,44 +1039,7 @@
   }}
 />
 
-<!-- Variant picker: اختاري الألوان والمقاسات المتوفرة قبل إتمام البيع -->
-<Sheet open={vOpen} title={vpick ? vpick.name : ''} onclose={() => { vOpen = false; vpick = null; pk = {}; }}>
-  {#if vpick}
-    <div class="stack" style="gap:12px">
-      <p class="muted small" style="margin:0">اختاري الكمية لكل لون ومقاس متوفر — تُضاف للسلة كما حددتِها.</p>
-      {#each vpick.variants as v (vsKey(v))}
-        {@const k = vsKey(v)}
-        <Glass class="vrow" radius="var(--r-md)">
-          <div class="v-info">
-            <div class="bold small">{v.color}{v.size !== '—' ? ` - مقاس ${v.size}` : ''}</div>
-            <div class="muted tiny">متوفر {fmtNum(freeOf(v))} قطعة</div>
-          </div>
-          <div class="stepper">
-            <button class="stp" onclick={() => bump(v, -1)} disabled={!pk[k]}>−</button>
-            <span class="qn">{pk[k] || 0}</span>
-            <button class="stp" onclick={() => bump(v, +1)} disabled={freeOf(v) === 0}>+</button>
-          </div>
-        </Glass>
-      {/each}
-      <button class="btn primary lg block" onclick={confirmVariants} disabled={!Object.keys(pk).length}>
-        <Icon name="check" size={20} />
-        أضيفي للسلة ({Object.values(pk).reduce((a, b) => a + b, 0)} قطعة)
-      </button>
 
-      <hr class="divider-gold" style="margin:2px 0" />
-
-      <!-- الحجز السريع: قطعة واحدة لزبونة بدون ما تطلعين من البيع -->
-      <p class="muted tiny" style="margin:0">أو احجزيها لزبونة — قطعة واحدة، 48 ساعة:</p>
-      <div class="row" style="gap:8px">
-        <input class="input" bind:value={rName} placeholder="اسم الزبونة…" style="flex:1; min-width:0" />
-        <input class="input" bind:value={rPhone} inputmode="tel" placeholder="07xx…" style="flex:1; min-width:0" />
-      </div>
-      <button class="btn block" onclick={reserveFromPicker}>
-        <Icon name="pin" size={16} /> احجزيها
-      </button>
-    </div>
-  {/if}
-</Sheet>
 
 <!-- Checkout — خطوتان: القطع ثم التوصيل والمراجعة -->
 <Sheet open={checkout} title={step === 1 ? 'إتمام البيع — القطع' : 'إتمام البيع — التوصيل'} onclose={closeCheckout}>
@@ -1044,74 +1062,58 @@
       <span class="st-thread" class:filling={advancing}></span>
       <span class="st-item"><i class="st-dot"></i>التوصيل</span>
     </div>
-    {#each cart as c (c.vsKey)}
-      {@const cph = products.find((x) => x.sku === c.sku)?.photo}
-      <Glass class="citem" radius="var(--r-md)">
-        <div class="ci-info">
-          <!-- الصورة هي الهوية، والمقاس واللون بجانبها مباشرة: الاختيار هو مصدر
-               الحقيقة. النص النوعي الذي كان بينهما أُزيل — تكرار لما تقوله القائمتان -->
-          <div class="ci-top">
-            <span class="ci-thumb">{#if cph}<img src={cph} alt="" />{:else}<Icon name="image" size={14} color="var(--taupe)" />{/if}</span>
-            <div class="ci-picks">
-              <div class="ci-pf">
-                <span class="ci-pl">اللون</span>
-                <Pick
-                  bind:value={c.color}
-                  size="sm"
-                  disabled={colorOptsFor(c).length <= 1}
-                  options={colorOptsFor(c).map((o) => ({ v: o === NOCOLOR ? '' : o, l: o, h: o === NOCOLOR ? '#d8cfc9' : hexForColor(o, opts.colors) }))}
-                  valOf={(o) => o.v}
-                  labelOf={(o) => o.l}
-                  dotOf={(o) => o.h}
-                  onchange={() => { c.size = ''; rekeyLine(c); }}
-                />
-              </div>
-              <div class="ci-pf">
-                <span class="ci-pl">المقاس</span>
-                <Pick
-                  bind:value={c.size}
-                  size="sm"
-                  disabled={sizeOptsFor(c).length <= 1}
-                  options={sizeOptsFor(c).map((o) => ({ v: o === '—' ? '' : o, l: o === '—' ? 'واحد' : o }))}
-                  valOf={(o) => o.v}
-                  labelOf={(o) => o.l}
-                  onchange={() => rekeyLine(c)}
-                />
-              </div>
-            </div>
-          </div>
-          {#if priceGroups(c.sku).length > 1}
-            <div class="price-opts">
-              <span class="po-lbl">السعر — أي دفعة؟</span>
-              <div class="po-row">
-                {#each priceGroups(c.sku) as g (g.price)}
-                  <button
-                    type="button"
-                    class="pchip"
-                    class:on={Number(c.price) === Number(g.price)}
-                    onclick={() => setLinePrice(c, g.price)}
-                  >
-                    <b>{fmtIQD(g.price)}</b>
-                    <span class="po-sub">{g.suppliers.join(' · ') || 'بدون مورد'} · {fmtNum(g.qty)} قطعة</span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-          <div class="ci-foot">
-            <div class="stepper">
-              <button class="stp" onclick={() => setQty(c, -1)}>−</button>
-              <span class="qn">{c.qty}</span>
-              <button class="stp" onclick={() => setQty(c, +1)}>+</button>
-            </div>
-            <div class="muted small">{fmtIQD(c.price)} × {c.qty} = <span class="money">{fmtIQD(c.price * c.qty)}</span></div>
-          </div>
+    {#each cartGroups as g (g.key)}
+      <Glass class="cmodel" radius="var(--r-md)">
+        <div class="cg-head">
+          <span class="ci-thumb">{#if g.photo}<img src={g.photo} alt="" />{:else}<Icon name="image" size={14} color="var(--taupe)" />{/if}</span>
+          <span class="cg-name">{g.chain}</span>
+          <span class="cg-sum">{fmtNum(g.pieces)} · {fmtIQD(g.total)}</span>
         </div>
+
+        <div class="cg-rows">
+          {#each g.lines as c (c.vsKey)}
+            <div class="cg-row">
+              <span class="cg-var">
+                <i class="pdot" style="background:{c.color ? hexForColor(c.color, opts.colors) : '#d8cfc9'}"></i>
+                <b>{c.color || 'بلا لون'}</b>
+                {#if c.size}<span class="cg-sz">{c.size}</span>{:else}<span class="cg-sz one">مقاس واحد</span>{/if}
+              </span>
+              <div class="stepper sm">
+                <button class="stp" onclick={() => setQty(c, -1)}>−</button>
+                <span class="qn">{c.qty}</span>
+                <button class="stp" onclick={() => setQty(c, +1)}>+</button>
+              </div>
+              <span class="cg-line">{fmtIQD(c.price * c.qty)}</span>
+            </div>
+            {#if priceGroups(c.sku).length > 1}
+              <div class="price-opts">
+                <span class="po-lbl">السعر — أي دفعة؟</span>
+                <div class="po-row">
+                  {#each priceGroups(c.sku) as pg (pg.price)}
+                    <button
+                      type="button"
+                      class="pchip"
+                      class:on={Number(c.price) === Number(pg.price)}
+                      onclick={() => setLinePrice(c, pg.price)}
+                    >
+                      <b>{fmtIQD(pg.price)}</b>
+                      <span class="po-sub">{pg.suppliers.join(' · ') || 'بدون مورد'} · {fmtNum(pg.qty)} قطعة</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          {/each}
+        </div>
+
+        <button type="button" class="cg-add" onclick={() => openVariantsForGroup(g)}>
+          <Icon name="plus" size={14} /> أضيفي مقاساً أو لوناً
+        </button>
       </Glass>
     {/each}
 
     <div class="sumline">
-      <span class="muted small">{fmtNum(cart.length)} سطر — {fmtNum(cartCount)} قطعة</span>
+      <span class="muted small">{countAr(cart.length, 'سطر', 'سطران', 'أسطر', 'سطر واحد')} — {countAr(cartCount, 'قطعة', 'قطعتان', 'قطع')}</span>
       <span class="money">{fmtIQD(subtotal)}</span>
     </div>
     <button class="btn primary lg block go-btn" class:advancing onclick={gotoStep2}>      <span class="go-txt">متابعة للتوصيل</span>
@@ -1279,6 +1281,71 @@
     </div>
   </div>
   {/key}
+</Sheet>
+
+<!-- Variant picker: اختاري الألوان والمقاسات المتوفرة قبل إتمام البيع -->
+<Sheet open={vOpen} title={vpick ? vpick.name : ''} onclose={() => { vOpen = false; vpick = null; pk = {}; }}>
+  {#if vpick}
+    <div class="stack" style="gap:12px">
+      <p class="muted small" style="margin:0">اختاري الكمية لكل لون ومقاس متوفر — تُضاف للسلة كما حددتِها.</p>
+      {#each vpickGroups as cg (cg.color)}
+        <div class="vp-group">
+          <div class="vp-gh">
+            <i class="pdot" style="background:{cg.hex}"></i>
+            <b>{cg.color}</b>
+            <span class="muted tiny">{fmtNum(cg.free)} متوفر</span>
+          </div>
+          <div class="vp-chips">
+            {#each cg.items as v (vsKey(v))}
+              {@const k = vsKey(v)}
+              {@const q = pk[k] || 0}
+              {#if q > 0}
+                <div class="vp-chip on">
+                  <span class="vp-sz">{v.size === '—' ? 'واحد' : v.size}</span>
+                  <button class="vp-mini" aria-label="أنقصي" onclick={() => bump(v, -1)}>−</button>
+                  <b class="vp-q">{q}</b>
+                  <button class="vp-mini" aria-label="زيدي" onclick={() => bump(v, +1)} disabled={freeOf(v) === 0}>+</button>
+                </div>
+              {:else}
+                <button
+                  class="vp-chip"
+                  disabled={freeOf(v) === 0}
+                  onclick={() => bump(v, +1)}
+                  title={freeOf(v) === 0 ? 'نفد' : `متوفر ${freeOf(v)}`}
+                >
+                  <span class="vp-sz">{v.size === '—' ? 'واحد' : v.size}</span>
+                  <span class="vp-st">{freeOf(v) || '—'}</span>
+                </button>
+              {/if}
+            {/each}
+          </div>
+        </div>
+      {/each}
+
+      <div class="vp-foot">
+        <span class="vp-tot">
+          {fmtNum(vpickPieces)} قطعة
+          {#if vpickPieces > 0}<b>· {fmtIQD(vpickAmount)}</b>{/if}
+        </span>
+      </div>
+      <button class="btn primary lg block" onclick={confirmVariants} disabled={!Object.keys(pk).length}>
+        <Icon name="check" size={20} />
+        أضيفي للسلة ({Object.values(pk).reduce((a, b) => a + b, 0)} قطعة)
+      </button>
+
+      <hr class="divider-gold" style="margin:2px 0" />
+
+      <!-- الحجز السريع: قطعة واحدة لزبونة بدون ما تطلعين من البيع -->
+      <p class="muted tiny" style="margin:0">أو احجزيها لزبونة — قطعة واحدة، 48 ساعة:</p>
+      <div class="row" style="gap:8px">
+        <input class="input" bind:value={rName} placeholder="اسم الزبونة…" style="flex:1; min-width:0" />
+        <input class="input" bind:value={rPhone} inputmode="tel" placeholder="07xx…" style="flex:1; min-width:0" />
+      </div>
+      <button class="btn block" onclick={reserveFromPicker}>
+        <Icon name="pin" size={16} /> احجزيها
+      </button>
+    </div>
+  {/if}
 </Sheet>
 
 <!-- خارج الورقة عمداً: ورقة الإتمام عليها transform، فأي عنصر fixed بداخلها
@@ -1468,32 +1535,43 @@
     display: flex; align-items: center; justify-content: center;
   }
 
-  :global(.citem) {
+  /* بطاقة واحدة لكل موديل: الرأس هوية، والصفوف ألوان×مقاسات */
+  :global(.cmodel) {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    flex-direction: column;
+    gap: 8px;
     padding: 10px 12px;
     border-radius: var(--r-md);
   }
-  .ci-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  /* الصورة والاختياران في صف واحد — البطاقة تقصر بدل ثلاثة صفوف متراكبة */
-  .ci-top { display: flex; align-items: flex-end; gap: 10px; }
-  .ci-picks { flex: 1; min-width: 0; display: flex; gap: 8px; }
-  .ci-pf { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-  /* اللون يحتاج مساحة للكلمة والدائرة؛ المقاس رقم واحد فمساحته ثابتة صغيرة */
-  .ci-picks > .ci-pf:first-child { flex: 1 1 auto; }
-  .ci-picks > .ci-pf:last-child { flex: 0 0 74px; }
-  .ci-pl { font-size: 11px; font-weight: 800; color: var(--taupe); padding-inline-start: 2px; }
-  /* قوائم صغيرة لكن مقروءة: ٣٨px ارتفاعاً و١٣.٥px خطاً */
-  .ci-picks > .ci-pf > :global(.pk) { width: 100%; min-height: 38px; font-size: 13.5px; }
-  .ci-picks :global(.pk-label) { font-weight: 800; }
-  /* العدّاد تحت الاختيارين لا بجانبهما — كان يسرق ١١٠px فتقتطع أسماء الألوان */
-  .ci-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+  .cg-head { display: flex; align-items: center; gap: 9px; }
+  .cg-name { flex: 1; min-width: 0; font-weight: 800; font-size: 13.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cg-sum { flex: none; font-size: 11.5px; font-weight: 800; color: var(--taupe); font-variant-numeric: tabular-nums; }
+  .cg-rows { display: flex; flex-direction: column; gap: 2px; border-top: 1px dashed rgba(201, 161, 90, 0.32); padding-top: 6px; }
+  .cg-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+  .cg-var { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; }
+  .cg-var b { font-size: 12px; font-weight: 800; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cg-sz {
+    flex: none; font-size: 11px; font-weight: 800; line-height: 1;
+    color: var(--burgundy-deep); background: rgba(181, 73, 91, 0.09);
+    border-radius: 5px; padding: 2px 5px; font-variant-numeric: tabular-nums;
+  }
+  .cg-sz.one { color: var(--taupe); background: rgba(156, 123, 107, 0.12); }
+  .cg-line { flex: none; font-size: 12px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 62px; text-align: end; }
+  .stepper.sm { gap: 4px; }
+  .stepper.sm .stp { width: 28px; height: 28px; border-radius: 9px; font-size: 16px; }
+  .stepper.sm .qn { min-width: 16px; font-size: 13px; }
+  .cg-add {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-family: inherit; font-size: 11.5px; font-weight: 800;
+    color: var(--burgundy); background: none;
+    border: 1px dashed rgba(181, 73, 91, 0.35); border-radius: 10px;
+    padding: 6px 8px; cursor: pointer;
+  }
+  .cg-add:active { background: rgba(181, 73, 91, 0.06); }
   .ci-thumb {
     flex: none;
-    width: 56px; height: 56px;
-    border-radius: 12px;
+    width: 40px; height: 40px;
+    border-radius: 10px;
     overflow: hidden;
     display: flex; align-items: center; justify-content: center;
     background: rgba(255, 255, 255, 0.5);
@@ -1524,11 +1602,47 @@
     box-shadow: 0 3px 10px rgba(181, 73, 91, 0.14);
   }
   .pchip:active { transform: scale(0.97); }
-  :global(.vrow) {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 12px;
+  /* القاطع: ألوان أقساماً، ومقاساتها شرائح مضغوطة */
+  .vp-group { display: flex; flex-direction: column; gap: 6px; }
+  .vp-gh { display: flex; align-items: center; gap: 6px; }
+  .vp-gh b { font-size: 12.5px; font-weight: 900; color: var(--ink); }
+  .vp-gh .muted { margin-inline-start: auto; }
+  .vp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .vp-chip {
+    /* grid عمودي صريح: flex كان يرصّ المحتوى تحت بعضه رغم row */
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    font-family: inherit; cursor: pointer;
+    padding: 6px 9px; border-radius: 10px;
+    border: 1px solid var(--line-2);
+    background: rgba(255, 255, 255, 0.65);
+    color: var(--ink);
+    transition: border-color 0.15s, background 0.15s, transform 0.12s;
   }
-  .v-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .vp-chip:active { transform: scale(0.95); }
+  .vp-chip:disabled { opacity: 0.4; cursor: not-allowed; }
+  .vp-chip.on {
+    border-color: rgba(181, 73, 91, 0.55);
+    background: rgba(181, 73, 91, 0.08);
+  }
+  .vp-sz { font-size: 13px; font-weight: 900; font-variant-numeric: tabular-nums; }
+  .vp-st { font-size: 10.5px; font-weight: 800; color: var(--taupe); font-variant-numeric: tabular-nums; }
+  .vp-mini {
+    width: 22px; height: 22px; border-radius: 7px;
+    border: none; background: rgba(255, 255, 255, 0.9);
+    color: var(--burgundy); font-size: 14px; font-weight: 900; line-height: 1;
+    cursor: pointer; font-family: inherit;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .vp-mini:disabled { opacity: 0.35; }
+  .vp-q { font-size: 13px; font-weight: 900; color: var(--burgundy-deep); min-width: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+  .vp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .vp-tot { font-size: 12.5px; font-weight: 800; color: var(--taupe); font-variant-numeric: tabular-nums; }
+  .vp-tot b { color: var(--burgundy); font-weight: 900; }
   .stepper { display: flex; align-items: center; gap: 8px; flex: none; }
   .stp {
     width: 34px; height: 34px;
