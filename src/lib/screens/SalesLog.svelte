@@ -249,9 +249,11 @@
           {#if s.items?.length}
             <span class="s-items">
               {#each s.items as it, ii (it.sku + '|' + ii)}
+                {@const th = photos[it.sku]?.photo}
                 <span class="s-item">
+                  <span class="s-it-ph">{#if th}<img src={th} alt="" loading="lazy" decoding="async" />{:else}<Icon name="image" size={11} color="var(--taupe)" />{/if}</span>
                   <span class="s-it-t">{saleItemLabel(it)}</span>
-                  <span class="s-it-s">مقاس {it.size || '—'}</span>
+                  <span class="s-it-s">{it.size || '—'}</span>
                   <span class="s-it-q">×{fmtNum(it.qty)}</span>
                   <span class="s-it-p">{fmtIQD((Number(it.price) || 0) * (Number(it.qty) || 0))}</span>
                 </span>
@@ -461,6 +463,14 @@
     border: 1px solid var(--line);
   }
   .s-item { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 700; color: var(--ink-2); }
+  /* الصورة هي هوية الموديل — تُعرض بجانب النص من جهة البداية */
+  .s-it-ph {
+    flex: none; width: 26px; height: 26px; border-radius: 7px;
+    overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.7);
+    border: 1px solid var(--line);
+  }
+  .s-it-ph img { width: 100%; height: 100%; object-fit: cover; }
   .s-it-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .s-it-s { flex: none; color: var(--taupe); }
   .s-it-q { flex: none; min-width: 26px; text-align: center; color: var(--burgundy); font-weight: 800; font-variant-numeric: tabular-nums; }
