@@ -184,6 +184,18 @@
   const bkKind = $derived(bkDays === null ? 'none' : bkDays >= 14 ? 'bad' : bkDays >= 7 ? 'warn' : 'good');
 
   const recent = $derived([...sales].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 4));
+  /* آخر العمليات كخيط زمني: مجموعات بالأيام، وكل عملية عقدة على الخيط */
+  const recentGroups = $derived.by(() => {
+    const map = new Map();
+    for (const s of recent) {
+      const k = baghdadDayKey(s.date);
+      if (!map.has(k)) map.set(k, { key: k, label: dayLabelFromKey(k), rows: [] });
+      map.get(k).rows.push(s);
+    }
+    return [...map.values()];
+  });
+  const photoOf = (sku) => products.find((p) => p.sku === sku)?.photo || null;
+  const clockOf = (iso) => (fmtDate(iso).split('•')[1] || '').trim();
 
   /* Money currently held by delivery companies — **from the same source as the
      ledger screen** (moneyInTransit), so payment credits are reflected here too
@@ -511,17 +523,23 @@
         <h2 class="h2">آخر العمليات</h2>
         <button class="btn ghost" style="min-height:36px; padding:0 12px" onclick={() => goto('saleslog')}>السجل الكامل</button>
       </div>
-      <div class="stack" style="gap:8px">
-        {#each recent as s, i (s.id)}
-          <div class="sale-row pop" style="animation-delay:{0.2 + i * 0.06}s">
-            <span class="s-ic"><Icon name={s.status === 'returned' ? 'undo' : 'cart'} size={18} color="var(--burgundy)" /></span>
-            <div class="a-body">
-              <div class="bold">{s.customerName || 'زبون'}</div>
-              <div class="muted small">{fmtNum(salePieces(s))} قطعة</div>
-              {#if s.items?.length}<VariantBits dense variants={s.items} />{/if}
+      <div class="tl">
+        {#each recentGroups as g, gi (g.key)}
+          <div class="tl-day" style="animation-delay:{0.2 + gi * 0.06}s">{g.label}</div>
+          {#each g.rows as s, i (s.id)}
+            {@const ph = photoOf(s.items?.[0]?.sku)}
+            <div class="tl-node pop" style="animation-delay:{0.24 + (gi * 2 + i) * 0.06}s">
+              <span class="tl-dot" class:ok={s.status === 'delivered'} class:ret={s.status === 'returned'}></span>
+              <div class="tl-card">
+                <span class="tl-ph">{#if ph}<img src={ph} alt="" loading="lazy" decoding="async" />{:else}<Icon name="box" size={14} color="var(--taupe)" />{/if}</span>
+                <div class="tl-body">
+                  <b>{s.customerName || 'زبون'}</b>
+                  <span class="tl-sub">{clockOf(s.date)} · {countAr(salePieces(s), 'قطعة', 'قطعتان', 'قطع')}</span>
+                </div>
+                <span class="tl-amt">{fmtIQD(s.subtotal)}</span>
+              </div>
             </div>
-            <div class="money">{fmtIQD(s.subtotal)}</div>
-          </div>
+          {/each}
         {/each}
       </div>
     </Glass>
@@ -717,6 +735,43 @@
   .a-ic.dead { background: var(--accent-soft); color: var(--burgundy); }
   .a-ic.ok { background: rgba(78, 138, 95, 0.12); color: var(--good); }
   .a-body { flex: 1; display: flex; flex-direction: column; gap: 1px; }
+
+  /* ── آخر العمليات: خيط زمني ── */
+  .tl { position: relative; display: flex; flex-direction: column; gap: 5px; padding-inline-start: 20px; }
+  .tl::before {
+    content: '';
+    position: absolute;
+    inset-block: 10px 14px;
+    inset-inline-start: 4px;
+    width: 2px;
+    background: linear-gradient(to bottom, rgba(201, 161, 90, 0.85), rgba(201, 161, 90, 0.25));
+  }
+  .tl-day { font-size: 11px; font-weight: 900; color: var(--taupe); margin: 3px 0 1px; }
+  .tl-node { position: relative; }
+  .tl-dot {
+    position: absolute; inset-inline-start: -20px; top: 15px;
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--gold);
+    box-shadow: 0 0 0 3px rgba(201, 161, 90, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.9) inset;
+  }
+  .tl-dot.ok { background: var(--good); box-shadow: 0 0 0 3px rgba(60, 130, 90, 0.16); }
+  .tl-dot.ret { background: var(--burgundy); box-shadow: 0 0 0 3px rgba(181, 73, 91, 0.16); }
+  .tl-card {
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 9px; border-radius: 12px;
+    background: rgba(255, 255, 255, 0.5);
+    border: 1px solid var(--line);
+  }
+  .tl-ph {
+    flex: none; width: 32px; height: 32px; border-radius: 9px; overflow: hidden;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.8); border: 1px solid var(--line);
+  }
+  .tl-ph img { width: 100%; height: 100%; object-fit: cover; }
+  .tl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .tl-body b { font-size: 12.5px; font-weight: 800; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tl-sub { font-size: 10.5px; font-weight: 700; color: var(--taupe); font-variant-numeric: tabular-nums; }
+  .tl-amt { flex: none; font-size: 12.5px; font-weight: 900; color: var(--burgundy); font-variant-numeric: tabular-nums; }
 
   .sale-row {
     display: flex; align-items: center; gap: 12px;

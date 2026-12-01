@@ -5,7 +5,7 @@
   import Glass from '../components/Glass.svelte';
   import VariantBits from '../components/VariantBits.svelte';
   import { db, setSaleStatus, returnSale, returnSaleItems, setSaleDate, loadProducts } from '../db.js';
-  import { fmtIQD, fmtNum, fmtDate, fmtAgo, buzz, buildSalesMessage, sendWhatsApp, salePieces, saleItemLabel, WA_STATUS_TEMPLATES, baghdadLocalInput, isoFromBaghdadLocal } from '../utils.js';
+  import { fmtIQD, fmtNum, fmtDate, fmtAgo, buzz, buildSalesMessage, sendWhatsApp, salePieces, saleItemLabel, WA_STATUS_TEMPLATES, baghdadLocalInput, isoFromBaghdadLocal, baghdadDayKey, MONTHS_AR } from '../utils.js';
   import { toastOk, toastErr, askConfirm } from '../store.js';
 
   const FILTERS = [
@@ -72,7 +72,43 @@
     return () => { alive = false; clearInterval(t); };
   });
 
-  const filtered = $derived(filter === 'all' ? sales : sales.filter((s) => s.status === filter));
+  /* ── فلتر التاريخ ──
+     شريط الحُقَب: الأشهر (أو السنوات) التي فيها مبيعات فعلاً، بأعدادها —
+     لا تقويم ولا منتقي تواريخ لشهر كامل بلا بيانات. */
+  let granularity = $state('month'); // 'month' | 'year'
+  let periodKey = $state(null);      // 'YYYY-MM' | 'YYYY'
+  let dayKey = $state(null);         // 'YYYY-MM-DD'
+  let dayOpen = $state(false);
+
+  /* baghdadDayKey يعيد 'YYYY-M-D' بلا أصفار — القصّ المباشر يعطي مفاتيح مشوّهة
+     ('2026-9-'), فتُرتَّب الشهور غلط ولا يطابق فلتر اليوم شيئاً. نُعيد التنسيق. */
+  const dayKeyOf = (iso) => {
+    const [y, m, d] = baghdadDayKey(iso).split('-');
+    return `${y}-${String(+m).padStart(2, '0')}-${String(+d).padStart(2, '0')}`;
+  };
+  const monthKeyOf = (iso) => dayKeyOf(iso).slice(0, 7);
+  const yearKeyOf = (iso) => dayKeyOf(iso).slice(0, 4);
+  const monthLabel = (key) => { const [y, m] = key.split('-'); return `${MONTHS_AR[+m - 1]} ${y}`; };
+
+  const periods = $derived.by(() => {
+    const map = new Map();
+    for (const s of sales) {
+      const key = granularity === 'month' ? monthKeyOf(s.date) : yearKeyOf(s.date);
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return [...map.entries()]
+      .map(([key, n]) => ({ key, n, label: granularity === 'month' ? monthLabel(key) : key }))
+      .sort((a, b) => (a.key < b.key ? 1 : -1));
+  });
+
+  function clearPeriod() { periodKey = null; dayKey = null; }
+
+  const filtered = $derived.by(() => {
+    let out = filter === 'all' ? sales : sales.filter((s) => s.status === filter);
+    if (dayKey) out = out.filter((s) => dayKeyOf(s.date) === dayKey);
+    else if (periodKey) out = out.filter((s) => (granularity === 'month' ? monthKeyOf(s.date) : yearKeyOf(s.date)) === periodKey);
+    return out;
+  });
 
   /* ---- windowing: only a slice of the (potentially huge) sales list is in the DOM.
      Scrolling grows the slice via an IntersectionObserver sentinel. Avoids mounting
@@ -211,7 +247,7 @@
 </script>
 
 <div class="stack" style="gap:12px">
-  <div class="row noscroll" style="gap:8px; overflow-x:auto; padding-bottom:2px">
+  <div class="row noscroll filter-row" style="gap:8px; overflow-x:auto; padding-bottom:2px">
     {#each FILTERS as f (f.id)}
       <button class="chip" class:on={filter === f.id} onclick={() => (filter = f.id)}>
         {f.label}
@@ -219,6 +255,38 @@
       </button>
     {/each}
   </div>
+
+    <div class="period-bar">
+      <div class="seg">
+        <button class:on={granularity === 'month'} onclick={() => { granularity = 'month'; periodKey = null; }}>شهر</button>
+        <button class:on={granularity === 'year'} onclick={() => { granularity = 'year'; periodKey = null; }}>سنة</button>
+      </div>
+      <button class="chip" class:on={!periodKey && !dayKey} onclick={clearPeriod}>الكل</button>
+      {#each periods as p (p.key)}
+        <button
+          class="chip"
+          class:on={periodKey === p.key && !dayKey}
+          onclick={() => { dayKey = null; periodKey = periodKey === p.key ? null : p.key; }}
+        >
+          {p.label}<span class="chip-n">{fmtNum(p.n)}</span>
+        </button>
+      {/each}
+      <button class="chip" class:on={!!dayKey} onclick={() => (dayOpen = !dayOpen)}>
+        <Icon name="calendar" size={12} /> يوم
+      </button>
+    </div>
+    {#if dayOpen}
+      <div class="day-row">
+        <input
+          class="input"
+          type="date"
+          dir="ltr"
+          value={dayKey || ''}
+          oninput={(e) => { dayKey = e.currentTarget.value || null; }}
+        />
+        {#if dayKey}<button class="chip" onclick={() => (dayKey = null)}>مسح</button>{/if}
+      </div>
+    {/if}
 
   {#if filtered.length === 0}
     <EmptyState
@@ -454,6 +522,17 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .s-when { font-size: 11px; font-weight: 700; color: var(--taupe); font-variant-numeric: tabular-nums; }
+
+  /* ── فلتر التاريخ: شريط الحُقَب ── */
+  /* الحبة النشطة بلا ظل: الظل كان يُقرأ كبقعة رمادية تحت الشارة */
+  .filter-row :global(.chip.on), .period-bar :global(.chip.on) { box-shadow: none; }
+  .period-bar { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .period-bar::-webkit-scrollbar { display: none; }
+  .seg { display: inline-flex; flex: none; background: rgba(156, 123, 107, 0.12); border-radius: 999px; padding: 2px; }
+  .seg button { font-family: inherit; font-size: 11.5px; font-weight: 800; color: var(--taupe); background: none; border: none; border-radius: 999px; padding: 5px 10px; cursor: pointer; }
+  .seg button.on { background: #fff; color: var(--burgundy); box-shadow: 0 1px 4px rgba(58, 26, 32, 0.12); }
+  .day-row { display: flex; gap: 8px; align-items: center; }
+  .day-row .input { flex: 1; }
 
   .s-items {
     display: flex; flex-direction: column; gap: 3px;
